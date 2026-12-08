@@ -122,6 +122,8 @@ sequenceDiagram
 
 The remote-side components are collectively called the **remote providers agent**. They run on the provider's cluster, never in PM.
 
+> On **API STABILITY:** The KRM and REST APIs listed in this document are only for illustrative and proof-of-concept purposes. We will iterate on their exact shape separately.
+
 #### `Tenant` (remote-side)
 
 Tenant represents a tenant of the remote provider (although a customer may have more than one). The remote-side owns it and may create it on the user's behalf. It carries the registration token that PM-side authenticates with during the handshake.
