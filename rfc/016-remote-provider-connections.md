@@ -18,15 +18,14 @@ It covers the network scenario where both sides - PM and the remote provider's c
 
 ## Motivation
 
-Imagine that you are a user on a PM instance, with a ServiceAccount in your workspace, and want to transport a kubeconfig for that ServiceAccount into an external cluster. You could be a consumer who wants resources from your workspace reconciled elsewhere; you could be a service provider, who wants to publish an APIExport onto the platform; or you could be a part of the monitoring team, and want to point your monit stack to a kubeconfig.
+As a service provider today, in order to integrate your service with Platform Mesh, you have to:
 
-Today, you'd have to:
-1. retrieve the kubeconfig,
+1. retrieve the kubeconfig from *your* provider workspace,
 2. move it to *your* runtime cluster as a Secret,
 3. deploy *your* service operator such that it points to that kubeconfig,
 4. keep the SA token up to date.
 
-If you are the same person as the one who *owns* that external cluster, then this is feasible. But for third party personas who don't care WHICH specific PM instance wants their services (because there can be many), this is too big of a gap to overcome.
+If you are the same person as the one who *owns* service cluster, then this is feasible. But for third party providers who don't care WHICH specific PM instance wants their services (because there can be many), this is too big of a gap to overcome.
 
 This RFC is scoped to the service provider persona. The other personas could reuse the same mechanism later, but the APIs defined here are provider APIs.
 
@@ -39,18 +38,47 @@ This RFC is scoped to the service provider persona. The other personas could reu
 **Non-goals:**
 
 - Introduce dependencies on identity providers of either side.
-- Non-provider use cases (consumers, monitoring, ...).
 
 ## Architecture
 
-The general idea is that in order to transfer a kubeconfig from PM-side onto the remote provider's cluster, the user (that owns the ServiceAccount inside a workspace) must be an established tenant of that remote provider. This tenant together with a **provider registration token** (created by the remote side; "registration token" for short) is all we need to perform the transfer. The two sides then can trust each other, because:
+The architecture defines credentials delivery flow, where PM-side *pushes* kubeconfig material to the provider-side.
 
-- the remote-side knows that the connection request is coming from a legitimate user because the request it receives authenticates with a signature derived from the registration token;
-- the PM-side trusts the remote-side because of TLS.
+In order to achieve that, we need:
+
+- API that makes it possible for the provider to identify a particular PM tenant.
+- A well-known HTTPS endpoint where PM can reach the provider, and deliver the kubeconfig.
+- API that makes it possible for a user on PM-side to initiate this delivery.
+- Protocol of the handshake and the delivery itself.
+
+When PM-side wishes to initiate the delivery, the provider-side needs to verify that this is, in fact, a legitimate tenant that wishes to push its kubeconfig; i.e. the PM-side needs to authenticate with provider-side. This is driven by **registration token** that's linked to a particular tenant.
+
+Then, the two sides trust each other because:
+
+- the provider-side knows that the request is coming from a legitimate tenant because the request it receives authenticates with a signature derived from the registration token;
+- the PM-side trusts the provider-side because of TLS.
 
 ### APIs
 
 The APIs described in the sections below go through the following flow:
+
+**1. Tenant registration**
+
+The user registers with the remote side, which creates a Tenant on their behalf and returns a registration token.
+
+```mermaid
+sequenceDiagram
+    autonumber
+    actor User
+    participant Remote as remote-side
+
+    User->>Remote: register
+    Remote->>Remote: create Tenant<br/>on user's behalf
+    Remote-->>User: registration token
+```
+
+**2. Service onboarding**
+
+The user creates a `Connection` on the PM side with the registration token. The PM side then uses that token to hand over a kubeconfig to the remote side.
 
 ```mermaid
 sequenceDiagram
@@ -59,30 +87,36 @@ sequenceDiagram
     participant PM as PM-side
     participant Remote as remote-side
 
-    Note over User,Remote: Tenant
-    User->>Remote: request onboarding
-    Remote->>Remote: create Tenant<br/>on user's behalf
-    Remote-->>User: registration token
-
-    Note over User,PM: Connection
     User->>PM: create Connection (registration token)
     Note right of PM: user grants PM-side the right<br/>to hand over a kubeconfig<br/>under their tenant
 
-    Note over PM,Remote: Handover
     PM->>Remote: POST /v1/connect over TLS<br/>signed with registration token, carries kubeconfig
     Note right of Remote: remote-side authenticates PM<br/>via token signature —<br/>PM-side trusts remote via TLS
     Remote->>Remote: store kubeconfig<br/>create TenantConnection
     Remote-->>PM: 200 OK
+```
 
-    Note over PM,Remote: Steady state
-    Note right of Remote: remote-side workloads (operators, etc.)<br/>use the kubeconfig to reach<br/>the user's PM workspace
+**3. Steady state**
+
+The service operator on the remote side uses the kubeconfig to reconcile against the user's PM workspace. Before the SA token expires, it is refreshed with a `TokenRequest`.
+
+```mermaid
+sequenceDiagram
+    autonumber
+    participant PM as PM-side
+    participant Remote as remote-side
+
+    loop reconcile
+        Remote->>PM: service operator watches / reconciles<br/>resources using the kubeconfig
+        PM-->>Remote: resource state
+    end
+
     loop before SA token expiry
         Remote->>PM: TokenRequest (authenticated with current SA token)
         PM-->>Remote: fresh SA token
         Remote->>Remote: rewrite kubeconfig Secret
     end
 ```
-
 - APIExport `providers.platform-mesh.io` exports `connections.providers.platform-mesh.io` resource. Lives in `root:platform-mesh-system`. Nothing binds it by default at the moment.
 - The rest of the APIs, `Tenant` and `TenantConnection`, are CRDs in the `remote.providers.platform-mesh.io` group, living on the remote-side.
 
@@ -219,7 +253,7 @@ Version discovery is explicit. `remote-providers-agent-server` serves an unauthe
 
 `provider-operator` probes `/versions` on first dial to each remote providers agent server it hasn't seen before, picks the highest version both sides support, and caches the result keyed by the base URL. Subsequent dials skip the probe. If a later dial fails (e.g., the server was upgraded past the cached version), the cache entry is invalidated and the next retry re-probes.
 
-If the two sides don't have any common versions, the Connection signals this using `Connected=False` condition with reason `UnsupportedProtocolVersion`.
+If the two sides don't have any common versions, the Connection signals this using the `KubeconfigDelivered=False` condition with reason `UnsupportedProtocolVersion`.
 
 ### Per-call authentication
 
