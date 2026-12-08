@@ -90,7 +90,7 @@ sequenceDiagram
     User->>PM: create Connection (registration token)
     Note right of PM: user grants PM-side the right<br/>to hand over a kubeconfig<br/>under their tenant
 
-    PM->>Remote: POST /v1/connect over TLS<br/>signed with registration token, carries kubeconfig
+    PM->>Remote: POST /v1alpha1/connect over TLS<br/>signed with registration token, carries kubeconfig
     Note right of Remote: remote-side authenticates PM<br/>via token signature —<br/>PM-side trusts remote via TLS
     Remote->>Remote: store kubeconfig<br/>create TenantConnection
     Remote-->>PM: 200 OK
@@ -243,12 +243,12 @@ The registration token itself never goes on the wire; PM-side only transmits HMA
 
 ### Protocol versioning
 
-The handshake endpoint is versioned at the URL path: `/v1/connect` for the baseline, `/v2/connect` for a future shape, and so on. `remote-providers-agent-server` mounts one handler per supported version.
+The handshake endpoint is versioned at the URL path: `/v1alpha1/connect` for the baseline, `/v1alpha2/connect` for a future shape, and so on. `remote-providers-agent-server` mounts one handler per supported version.
 
 Version discovery is explicit. `remote-providers-agent-server` serves an unauthenticated `GET /versions` endpoint that returns the set of handshake versions it accepts, newest first:
 
 ```json
-{ "versions": ["v2", "v1"] }
+{ "versions": ["v1alpha2", "v1alpha1"] }
 ```
 
 `provider-operator` probes `/versions` on first dial to each remote providers agent server it hasn't seen before, picks the highest version both sides support, and caches the result keyed by the base URL. Subsequent dials skip the probe. If a later dial fails (e.g., the server was upgraded past the cached version), the cache entry is invalidated and the next retry re-probes.
